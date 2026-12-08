@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Victoria 3D Mesoscale NWP — Interactive Weather Map</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --panel: rgba(15, 23, 34, 0.92);
+    --border: #1e293b;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --warn: #f59e0b;
+    --hot: #ef4444;
+    --rain: #60a5fa;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; width: 100%; overflow: hidden; background: var(--bg); color: var(--text); font-family: 'Segoe UI', system-ui, sans-serif; }
+  #map { position: absolute; inset: 0; z-index: 1; background: #0a0e14; }
+
+  .topbar {
+    position: absolute; top: 12px; left: 12px; right: 12px; z-index: 1000;
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
+    pointer-events: none;
+  }
+  .glass {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    backdrop-filter: blur(8px); padding: 10px 14px; pointer-events: auto;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+  }
+  .title { font-size: 1rem; font-weight: 600; }
+  .sub { font-size: 0.76rem; color: var(--muted); font-family: ui-monospace, monospace; }
+
+  .import-label {
+    display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
+    border: 1px dashed #475569; padding: 7px 12px; border-radius: 8px; font-size: 0.82rem;
+    background: var(--panel); pointer-events: auto;
+  }
+  .import-label:hover, .import-label.drag { border-color: var(--accent); color: var(--accent); }
+  .import-label input { display: none; }
+
+  .layer-bar {
+    position: absolute; top: 76px; left: 12px; z-index: 1000;
+    display: flex; flex-direction: column; gap: 8px; width: 220px;
+  }
+  .btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .btn, select {
+    background: #1e293b; color: var(--text); border: 1px solid #334155;
+    padding: 5px 10px; border-radius: 6px; font-size: 0.8rem; cursor: pointer;
+  }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn.active { background: var(--accent); color: #0b0f14; border-color: var(--accent); font-weight: 600; }
+
+  .probe-card {
+    position: absolute; top: 76px; right: 12px; z-index: 1000; width: 245px;
+  }
+  .stat-line { display: flex; justify-content: space-between; font-size: 0.82rem; margin-top: 5px; font-family: ui-monospace, monospace; }
+
+  .bottom-dock {
+    position: absolute; bottom: 14px; left: 12px; right: 12px; z-index: 1000;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .day-strip {
+    display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px;
+  }
+  .day-pill {
+    flex: 1; min-width: 110px; background: rgba(15,23,34,0.88); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 9px; cursor: pointer; font-family: ui-monospace, monospace; font-size: 0.75rem;
+  }
+  .day-pill:hover, .day-pill.active { border-color: var(--accent); background: rgba(30,41,59,0.95); }
+  .controls {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  }
+  input[type="range"] { flex: 1; min-width: 160px; accent-color: var(--accent); cursor: pointer; }
+
+  .rain-legend-bar {
+    height: 8px; border-radius: 4px; margin-top: 4px;
+    background: linear-gradient(90deg, rgba(203,213,225,0.6), #38bdf8, #22c55e, #facc15, #f43f5e, #d946ef);
+  }
+  .legend-bar {
+    height: 8px; border-radius: 4px; margin-top: 4px;
+    background: linear-gradient(90deg, #1e3a8a, #0284c7, #10b981, #f59e0b, #ef4444);
+  }
+  .legend-labels { display: flex; justify-content: space-between; font-size: 0.7rem; color: var(--muted); font-family: ui-monospace, monospace; margin-top: 2px; }
+  .badge { font-size: 0.7rem; padding: 2px 7px; border-radius: 999px; font-weight: 600; font-family: ui-monospace, monospace; }
+  .badge-fcst { background: rgba(245,158,11,0.2); color: var(--warn); }
+  .badge-past { background: rgba(56,189,248,0.18); color: var(--accent); }
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div class="topbar">
+  <div class="glass">
+    <div class="title">Victoria 3D Mesoscale NWP (2 km CUDA)</div>
+    <div class="sub" id="metaLine">Drop vic_sim_export.json to render Victoria thermal + rain fields</div>
+  </div>
+  <label class="import-label" id="dropZone">
+    <input type="file" id="fileInput" accept=".json" />
+    <span>Import <b>vic_sim_export.json</b></span>
+  </label>
+</div>
+
+<div class="glass layer-bar">
+  <div class="sub" style="margin-bottom:2px;">RADAR & LAYERS</div>
+  <div class="btn-row">
+    <button class="btn active" id="btnRain">Rain Radar</button>
+    <button class="btn" id="btnTemp">Temp</button>
+    <button class="btn active" id="btnView">7d Fcst</button>
+  </div>
+  <div style="margin-top:4px;">
+    <div class="sub">Opacity: <span id="opVal">82%</span></div>
+    <input type="range" id="opSlider" min="20" max="100" value="82" style="width:100%;" />
+  </div>
+  <div id="rainLegendWrap">
+    <div class="rain-legend-bar"></div>
+    <div class="legend-labels"><span>Cloud</span><span>0.1</span><span>0.5</span><span>2+ mm/h</span></div>
+  </div>
+  <div id="tempLegendWrap" style="display:none;">
+    <div class="legend-bar"></div>
+    <div class="legend-labels"><span id="legMin">4°C</span><span>Temp</span><span id="legMax">42°C</span></div>
+  </div>
+</div>
+
+<div class="glass probe-card">
+  <div style="display:flex;justify-content:space-between;align-items:center;">
+    <span style="font-weight:600;font-size:0.86rem;" id="sTime">--</span>
+    <span class="badge badge-fcst" id="phaseBadge">--</span>
+  </div>
+  <div class="stat-line"><span style="color:var(--muted)">VIC Min/Max</span><span id="sTemp">--</span></div>
+  <div class="stat-line"><span style="color:var(--muted)">VIC Peak Rain</span><span id="sRain" style="color:var(--rain)">--</span></div>
+  <div class="stat-line"><span style="color:var(--muted)">Cursor Probe</span><span id="sProbe" style="color:var(--accent)">Move/Click map</span></div>
+  <div class="sub" id="sCoords" style="margin-top:4px;">Outside VIC = plain base map</div>
+</div>
+
+<div class="bottom-dock">
+  <div class="day-strip" id="dayStrip"></div>
+  <div class="glass controls">
+    <button class="btn" id="prevBtn">◀ 1h</button>
+    <button class="btn" id="playBtn">Play</button>
+    <button class="btn" id="nextBtn">1h ▶</button>
+    <select id="speedSelect">
+      <option value="500">Slow (2h/s)</option>
+      <option value="250" selected>Normal (4h/s)</option>
+      <option value="120">Fast (8h/s)</option>
+      <option value="60">Turbo (16h/s)</option>
+    </select>
+    <input type="range" id="scrubber" min="0" max="0" value="0" />
+    <span class="sub" id="snapLabel">Hour --</span>
+  </div>
+</div>
+
+<script>
+// Initialize pan/zoom Leaflet map centered on Victoria, Australia
+const map = L.map('map', { zoomControl: false, preferCanvas: true }).setView([-36.9, 145.2], 7);
+L.control.zoom({ position: 'bottomright' }).addTo(map);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+  attribution: 'Tiles &copy; Esri',
+  maxZoom: 16
+}).addTo(map);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
+  maxZoom: 16,
+  pane: 'overlayPane',
+  opacity: 0.85
+}).addTo(map);
+
+// Major Victoria city markers
+const cities = [
+  ['Melbourne', -37.8136, 144.9631],
+  ['Geelong', -38.1499, 144.3617],
+  ['Ballarat', -37.5622, 143.8503],
+  ['Bendigo', -36.7570, 144.2794],
+  ['Mildura', -34.2080, 142.1245],
+  ['Mt Buller', -37.1456, 146.4494],
+  ['Traralgon', -38.1958, 146.5403],
+  ['Warrnambool', -38.3818, 142.4880]
+];
+cities.forEach(([name, lat, lon]) => {
+  L.circleMarker([lat, lon], { radius: 3.5, color: '#fff', weight: 1, fillColor: '#38bdf8', fillOpacity: 0.9 })
+    .bindTooltip(name, { permanent: false, direction: 'top' }).addTo(map);
+});
+
+let simData = null;
+let bounds = [[-39.2, 140.9], [-34.0, 150.1]];
+let overlayLayer = null;
+let borderRect = null;
+let showTemp = false, showRain = true, forecastOnly = true;
+let viewStartIdx = 0, viewEndIdx = 0, currentHourIdx = 0;
+let playing = false, timer = null;
+let globalMinT = 4, globalMaxT = 42;
+let lastInterp = null;
+
+const offCanvas = document.createElement('canvas');
+const offCtx = offCanvas.getContext('2d');
+const smoothCanvas = document.createElement('canvas');
+const smoothCtx = smoothCanvas.getContext('2d');
+
+const fileInput = document.getElementById('fileInput');
+const dropZone = document.getElementById('dropZone');
+const scrubber = document.getElementById('scrubber');
+const playBtn = document.getElementById('playBtn');
+const speedSelect = document.getElementById('speedSelect');
+const opSlider = document.getElementById('opSlider');
+
+dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('drag'); });
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag'));
+dropZone.addEventListener('drop', e => {
+  e.preventDefault(); dropZone.classList.remove('drag');
+  if (e.dataTransfer.files.length) loadFile(e.dataTransfer.files[0]);
+});
+fileInput.addEventListener('click', () => { fileInput.value = ''; });
+fileInput.addEventListener('change', e => {
+  if (e.target.files.length) loadFile(e.target.files[0]);
+});
+
+function loadFile(file) {
+  const reader = new FileReader();
+  reader.onload = ev => {
+    try {
+      simData = JSON.parse(ev.target.result);
+      initDashboard();
+    } catch (err) {
+      alert('Invalid JSON: ' + err.message);
+    }
+  };
+  reader.readAsText(file);
+}
+
+function initDashboard() {
+  const m = simData.meta;
+  if (m.bounds) bounds = m.bounds;
+  document.getElementById('metaLine').textContent =
+    `GPU: ${m.gpu} | ${m.nx}×${m.ny}×${m.nz} (2km VIC) | ${m.hours}h | ${simData.snapshots.length} snaps`;
+
+  let gMin = Infinity, gMax = -Infinity;
+  for (const s of simData.snapshots) {
+    for (const row of s.grid) {
+      for (const v of row) {
+        if (v < gMin) gMin = v;
+        if (v > gMax) gMax = v;
+      }
+    }
+  }
+  globalMinT = Math.floor(gMin);
+  globalMaxT = Math.ceil(gMax);
+  document.getElementById('legMin').textContent = `${globalMinT}°C`;
+  document.getElementById('legMax').textContent = `${globalMaxT}°C`;
+
+  if (borderRect) map.removeLayer(borderRect);
+  borderRect = L.rectangle(bounds, { color: '#38bdf8', weight: 1, fill: false, dashArray: '4 4', opacity: 0.6 }).addTo(map);
+  map.fitBounds(bounds, { padding: [30, 30] });
+
+  buildForecastStrip();
+  applyViewWindow();
+}
+
+function buildForecastStrip() {
+  const strip = document.getElementById('dayStrip');
+  strip.innerHTML = '';
+  const days = new Map();
+  simData.series.forEach((s, idx) => {
+    if (!s.fcst) return;
+    const date = s.ts.slice(0, 10);
+    if (!days.has(date)) days.set(date, { date, startIdx: idx, peakRainIdx: idx, peakRainVal: -1, minT: 99, maxT: -99, rain: 0 });
+    const d = days.get(date);
+    const tLo = s.minT !== undefined ? s.minT : (s.amb !== undefined ? s.amb : s.meanT);
+    const tHi = s.maxT !== undefined ? s.maxT : tLo;
+    const rv = s.maxRain !== undefined ? s.maxRain : (s.rain || 0);
+    d.minT = Math.min(d.minT, tLo);
+    d.maxT = Math.max(d.maxT, tHi);
+    d.rain += rv;
+    if (rv > d.peakRainVal) { d.peakRainVal = rv; d.peakRainIdx = idx; }
+  });
+  for (const d of days.values()) {
+    const dt = new Date(d.date + 'T12:00:00');
+    const lbl = dt.toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' });
+    const el = document.createElement('div');
+    el.className = 'day-pill';
+    el.dataset.date = d.date;
+    el.innerHTML = `<b>${lbl}</b><br>${d.minT.toFixed(0)}°–${d.maxT.toFixed(0)}°C | <span style="color:var(--rain)">${d.rain.toFixed(1)}mm</span>`;
+    el.addEventListener('click', () => {
+      currentHourIdx = Math.min(viewEndIdx, Math.max(viewStartIdx, d.peakRainIdx));
+      scrubber.value = currentHourIdx;
+      render();
+    });
+    strip.appendChild(el);
+  }
+}
+
+function applyViewWindow() {
+  const fcstIdx = simData.series.findIndex(s => s.fcst === 1);
+  if (forecastOnly && fcstIdx !== -1) {
+    viewStartIdx = fcstIdx; viewEndIdx = simData.series.length - 1;
+  } else {
+    viewStartIdx = 0; viewEndIdx = simData.series.length - 1;
+  }
+  scrubber.min = viewStartIdx; scrubber.max = viewEndIdx;
+  // Jump to the hour with widest rain coverage in the current window so user immediately sees the radar
+  let bestIdx = viewStartIdx, bestRain = -1;
+  for (let i = viewStartIdx; i <= viewEndIdx; i++) {
+    const rv = simData.series[i].maxRain !== undefined ? simData.series[i].maxRain : (simData.series[i].rain || 0);
+    if (rv > bestRain) { bestRain = rv; bestIdx = i; }
+  }
+  currentHourIdx = bestIdx;
+  scrubber.value = currentHourIdx;
+  render();
+}
+
+document.getElementById('btnTemp').addEventListener('click', e => {
+  showTemp = !showTemp;
+  e.target.classList.toggle('active', showTemp);
+  document.getElementById('tempLegendWrap').style.display = showTemp ? 'block' : 'none';
+  render();
+});
+document.getElementById('btnRain').addEventListener('click', e => {
+  showRain = !showRain;
+  e.target.classList.toggle('active', showRain);
+  document.getElementById('rainLegendWrap').style.display = showRain ? 'block' : 'none';
+  render();
+});
+document.getElementById('btnView').addEventListener('click', e => {
+  if (!simData) return;
+  forecastOnly = !forecastOnly;
+  e.target.textContent = forecastOnly ? '7d Fcst' : '28d All';
+  e.target.classList.toggle('active', forecastOnly);
+  applyViewWindow();
+});
+opSlider.addEventListener('input', () => {
+  document.getElementById('opVal').textContent = opSlider.value + '%';
+  if (overlayLayer) overlayLayer.setOpacity(opSlider.value / 100);
+});
+scrubber.addEventListener('input', e => { currentHourIdx = parseInt(e.target.value, 10); render(); });
+document.getElementById('prevBtn').addEventListener('click', () => {
+  if (!simData) return;
+  currentHourIdx = Math.max(viewStartIdx, currentHourIdx - 1); scrubber.value = currentHourIdx; render();
+});
+document.getElementById('nextBtn').addEventListener('click', () => {
+  if (!simData) return;
+  currentHourIdx = Math.min(viewEndIdx, currentHourIdx + 1); scrubber.value = currentHourIdx; render();
+});
+
+function startTimer() {
+  clearInterval(timer);
+  timer = setInterval(() => {
+    currentHourIdx++;
+    if (currentHourIdx > viewEndIdx) currentHourIdx = viewStartIdx;
+    scrubber.value = currentHourIdx;
+    render();
+  }, parseInt(speedSelect.value, 10));
+}
+speedSelect.addEventListener('change', () => { if (playing) startTimer(); });
+playBtn.addEventListener('click', () => {
+  if (!simData) return;
+  playing = !playing;
+  playBtn.textContent = playing ? 'Pause' : 'Play';
+  playBtn.classList.toggle('active', playing);
+  if (playing) startTimer(); else clearInterval(timer);
+});
+
+function tempRGB(t, tMin, tMax) {
+  const f = Math.max(0, Math.min(1, (t - tMin) / Math.max(0.1, tMax - tMin)));
+  const stops = [[30,58,138],[2,132,199],[16,185,129],[245,158,11],[239,68,68]];
+  const pos = f * (stops.length - 1);
+  const idx = Math.min(stops.length - 2, Math.floor(pos));
+  const frac = pos - idx;
+  return [
+    Math.round(stops[idx][0] + frac * (stops[idx+1][0] - stops[idx][0])),
+    Math.round(stops[idx][1] + frac * (stops[idx+1][1] - stops[idx][1])),
+    Math.round(stops[idx][2] + frac * (stops[idx+1][2] - stops[idx][2]))
+  ];
+}
+
+function getInterp(hourNum) {
+  const snaps = simData.snapshots;
+  let prev = snaps[0], next = snaps[snaps.length - 1];
+  for (let i = 0; i < snaps.length; i++) {
+    if (snaps[i].h <= hourNum) prev = snaps[i];
+    if (snaps[i].h >= hourNum) { next = snaps[i]; break; }
+  }
+  const span = next.h - prev.h;
+  const alpha = span > 0 ? (hourNum - prev.h) / span : 0;
+  return { prev, next, alpha };
+}
+
+function rainRadarRGBA(rv) {
+  if (rv <= 0.005) return [0, 0, 0, 0];
+  // Cloud/mist veil -> light blue -> cyan -> green -> yellow -> red/magenta storm
+  if (rv < 0.03) {
+    const f = (rv - 0.005) / 0.025;
+    return [203, 213, 225, Math.round(35 + f * 75)];
+  }
+  const stops = [
+    [0.03,  56, 189, 248, 130], // light blue drizzle
+    [0.15,  34, 197,  94, 185], // green light-mod rain
+    [0.60, 250, 204,  21, 215], // yellow moderate-heavy
+    [1.80, 244,  63,  94, 235], // red heavy shower
+    [4.00, 217,  70, 239, 248]  // magenta storm cell
+  ];
+  if (rv >= stops[stops.length - 1][0]) return stops[stops.length - 1].slice(1);
+  for (let s = 0; s < stops.length - 1; s++) {
+    if (rv <= stops[s + 1][0]) {
+      const f = (rv - stops[s][0]) / (stops[s + 1][0] - stops[s][0]);
+      return [
+        Math.round(stops[s][1] + f * (stops[s + 1][1] - stops[s][1])),
+        Math.round(stops[s][2] + f * (stops[s + 1][2] - stops[s][2])),
+        Math.round(stops[s][3] + f * (stops[s + 1][3] - stops[s][3])),
+        Math.round(stops[s][4] + f * (stops[s + 1][4] - stops[s][4]))
+      ];
+    }
+  }
+  return [56, 189, 248, 140];
+}
+
+function render() {
+  if (!simData) return;
+  const pt = simData.series[currentHourIdx];
+  const tLo = pt.minT !== undefined ? pt.minT : (pt.amb !== undefined ? pt.amb : pt.meanT);
+  const tHi = pt.maxT !== undefined ? pt.maxT : tLo;
+  document.getElementById('sTime').textContent = pt.ts.replace('T', ' ');
+  document.getElementById('sTemp').textContent = `${tLo.toFixed(1)}° / ${tHi.toFixed(1)}°C`;
+  document.getElementById('sRain').textContent = `${(pt.maxRain || 0).toFixed(2)} mm/h`;
+  document.getElementById('snapLabel').textContent = `Hour ${pt.h}/${simData.series.length}`;
+
+  const badge = document.getElementById('phaseBadge');
+  badge.textContent = pt.fcst ? '7D FCST' : 'OBSERVED';
+  badge.className = 'badge ' + (pt.fcst ? 'badge-fcst' : 'badge-past');
+
+  const curDate = pt.ts.slice(0, 10);
+  document.querySelectorAll('.day-pill').forEach(el => el.classList.toggle('active', el.dataset.date === curDate));
+
+  const interp = getInterp(pt.h);
+  lastInterp = interp;
+  const { prev, next, alpha } = interp;
+  const gA = prev.grid, gB = next.grid;
+  const rA = prev.rainGrid, rB = next.rainGrid;
+  const nx = gA.length, ny = gA[0].length;
+
+  offCanvas.width = nx; offCanvas.height = ny;
+  const img = offCtx.createImageData(nx, ny);
+  const d = img.data;
+
+  for (let i = 0; i < nx; i++) {
+    for (let j = 0; j < ny; j++) {
+      const py = ny - 1 - j;
+      const pIdx = (py * nx + i) * 4;
+      const tv = gA[i][j] * (1 - alpha) + gB[i][j] * alpha;
+      const rv = (rA && rB) ? (rA[i][j] * (1 - alpha) + rB[i][j] * alpha) : 0;
+
+      let r = 0, g = 0, b = 0, a = 0;
+      if (showTemp) {
+        [r, g, b] = tempRGB(tv, globalMinT, globalMaxT);
+        a = 155;
+      }
+      if (showRain && rv > 0.005) {
+        const [rr, rg, rb, ra] = rainRadarRGBA(rv);
+        if (a === 0) {
+          r = rr; g = rg; b = rb; a = ra;
+        } else {
+          const rf = ra / 255;
+          r = Math.round(r * (1 - rf) + rr * rf);
+          g = Math.round(g * (1 - rf) + rg * rf);
+          b = Math.round(b * (1 - rf) + rb * rf);
+          a = Math.max(a, ra);
+        }
+      }
+      d[pIdx] = r; d[pIdx+1] = g; d[pIdx+2] = b; d[pIdx+3] = a;
+    }
+  }
+  offCtx.putImageData(img, 0, 0);
+
+  // 4x bilinear smooth upscale so radar clouds look silky instead of pixelated
+  smoothCanvas.width = nx * 4;
+  smoothCanvas.height = ny * 4;
+  smoothCtx.clearRect(0, 0, smoothCanvas.width, smoothCanvas.height);
+  smoothCtx.imageSmoothingEnabled = true;
+  smoothCtx.imageSmoothingQuality = 'high';
+  smoothCtx.drawImage(offCanvas, 0, 0, smoothCanvas.width, smoothCanvas.height);
+  const url = smoothCanvas.toDataURL();
+
+  if (!overlayLayer) {
+    overlayLayer = L.imageOverlay(url, bounds, { opacity: opSlider.value / 100, interactive: false }).addTo(map);
+  } else {
+    overlayLayer.setUrl(url);
+    overlayLayer.setOpacity(opSlider.value / 100);
+  }
+}
+
+// Live Lat/Lon cursor probe inside Victoria
+map.on('mousemove click', e => {
+  if (!simData || !lastInterp) return;
+  const { lat, lng } = e.latlng;
+  const [[latMin, lonMin], [latMax, lonMax]] = bounds;
+  if (lat < latMin || lat > latMax || lng < lonMin || lng > lonMax) {
+    document.getElementById('sProbe').textContent = 'Outside VIC';
+    document.getElementById('sCoords').textContent = `${lat.toFixed(2)}, ${lng.toFixed(2)} (no data)`;
+    return;
+  }
+  const { prev, next, alpha } = lastInterp;
+  const nx = prev.grid.length, ny = prev.grid[0].length;
+  const ix = Math.min(nx - 1, Math.max(0, Math.floor(((lng - lonMin) / (lonMax - lonMin)) * nx)));
+  const iy = Math.min(ny - 1, Math.max(0, Math.floor(((lat - latMin) / (latMax - latMin)) * ny)));
+  const tv = prev.grid[ix][iy] * (1 - alpha) + next.grid[ix][iy] * alpha;
+  const rv = (prev.rainGrid && next.rainGrid) ? (prev.rainGrid[ix][iy] * (1 - alpha) + next.rainGrid[ix][iy] * alpha) : 0;
+  document.getElementById('sProbe').textContent = `${tv.toFixed(1)}°C | ${rv.toFixed(2)}mm/h`;
+  document.getElementById('sCoords').textContent = `Lat ${lat.toFixed(2)}, Lon ${lng.toFixed(2)}`;
+});
+</script>
+</body>
+</html>

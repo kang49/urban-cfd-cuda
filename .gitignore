@@ -1,0 +1,26 @@
+# Large simulation outputs & binary grids
+*.bin
+*.bin.*
+*.tmp
+*.out
+*.err
+melb_buildings.json
+vic_sim_export.json
+weather_sim_export.json
+real_data*.txt
+vic_stations.txt
+snapshots_tmp.json
+vic_snaps_tmp.json
+
+# Compiled binaries
+weather_block_3d_mpi
+weather_block_3d_cuda
+vic_3d_nwp_cuda
+melb_aero_56m
+melb_aero_4d
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

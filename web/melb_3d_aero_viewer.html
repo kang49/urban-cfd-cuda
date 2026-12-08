@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Melbourne 4D Urban Aerodynamics CFD (15,212 Buildings — 7-Day Forecast)</title>
+<style>
+  :root {
+    --panel: rgba(12, 18, 28, 0.90);
+    --border: #1e293b;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --warn: #f59e0b;
+    --hot: #ef4444;
+    --rain: #60a5fa;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #070b11; color: var(--text); font-family: 'Segoe UI', system-ui, sans-serif; }
+  #canvasWrap { position: absolute; inset: 0; }
+  .hud {
+    position: absolute; top: 12px; left: 12px; z-index: 10; width: 290px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    backdrop-filter: blur(8px); padding: 12px 14px; box-shadow: 0 8px 28px rgba(0,0,0,0.5);
+  }
+  .title { font-size: 0.96rem; font-weight: 600; }
+  .sub { font-size: 0.74rem; color: var(--muted); font-family: ui-monospace, monospace; margin-top: 2px; }
+  .section { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+  .btn-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .btn, select {
+    background: #1e293b; color: var(--text); border: 1px solid #334155;
+    padding: 5px 9px; border-radius: 6px; font-size: 0.78rem; cursor: pointer;
+  }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn.active { background: var(--accent); color: #0b0f14; border-color: var(--accent); font-weight: 600; }
+  .file-btn {
+    display: block; text-align: center; border: 1px dashed #475569; border-radius: 6px;
+    padding: 6px 8px; font-size: 0.78rem; cursor: pointer; margin-top: 6px;
+  }
+  .file-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .file-btn input { display: none; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); margin-top: 4px; cursor: pointer; }
+  .probe {
+    position: absolute; top: 12px; right: 12px; z-index: 10; width: 250px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    backdrop-filter: blur(8px); padding: 11px 14px; font-family: ui-monospace, monospace; font-size: 0.78rem;
+  }
+  .stat { display: flex; justify-content: space-between; margin-top: 5px; }
+  .bottom-dock {
+    position: absolute; bottom: 12px; left: 12px; right: 12px; z-index: 10;
+    display: flex; flex-direction: column; gap: 7px;
+  }
+  .day-strip { display: flex; gap: 6px; overflow-x: auto; }
+  .day-pill {
+    flex: 1; min-width: 105px; background: rgba(12,18,28,0.88); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 9px; cursor: pointer; font-family: ui-monospace, monospace; font-size: 0.74rem;
+  }
+  .day-pill:hover, .day-pill.active { border-color: var(--accent); background: rgba(30,41,59,0.95); }
+  .play-bar {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    backdrop-filter: blur(8px); padding: 8px 14px;
+  }
+  .play-bar input[type="range"] { flex: 1; min-width: 180px; margin: 0; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="canvasWrap"></div>
+
+<div class="hud">
+  <div class="title">Melbourne 4D Urban Aerodynamics</div>
+  <div class="sub" id="statusLine">5.0 × 4.0 km | 15,212 Buildings | 7-Day 4D</div>
+
+  <div class="section">
+    <div class="sub">1. IMPORT FILES</div>
+    <label class="file-btn">
+      <input type="file" id="bldgInput" accept=".json" />
+      Load <b>melb_buildings.json</b> (3D City)
+    </label>
+    <label class="file-btn">
+      <input type="file" id="cfdInput" accept=".bin" />
+      Load <b>melb_aero_4d.bin</b> (7-Day 4D GPU)
+    </label>
+  </div>
+
+  <div class="section">
+    <div class="sub">2. LAYERS</div>
+    <div class="btn-row">
+      <button class="btn active" id="btnWind">Wind Lines</button>
+      <button class="btn active" id="btnTemp">Temp Slice</button>
+      <button class="btn" id="btnRain">3D Rain</button>
+      <button class="btn active" id="btnBldg">Buildings</button>
+    </div>
+    <div class="sub" style="margin-top:8px;">Temp Slice Height: <span id="zVal">30 m</span></div>
+    <input type="range" id="zSlider" min="0" max="23" value="2" />
+    <div class="sub" style="margin-top:6px;">Wind Altitude: <span id="wAltVal">All (5–280m)</span></div>
+    <input type="range" id="wAltSlider" min="0" max="3" value="0" />
+  </div>
+
+  <div class="section">
+    <div class="btn-row">
+      <button class="btn" id="btnResetLines">Reset Wind</button>
+      <button class="btn" id="btnCamCBD">Focus CBD</button>
+    </div>
+  </div>
+</div>
+
+<div class="probe">
+  <div style="font-weight:600;color:var(--accent);" id="pTime">Waiting for 4D data...</div>
+  <div class="stat"><span style="color:var(--muted)">Buildings</span><span id="pBldg">0</span></div>
+  <div class="stat"><span style="color:var(--muted)">Ambient / Solar</span><span id="pAmb">--</span></div>
+  <div class="stat"><span style="color:var(--muted)">Inflow Wind</span><span id="pInflow">--</span></div>
+  <div class="stat"><span style="color:var(--muted)">Probe Wind</span><span id="pWind">-- m/s</span></div>
+  <div class="stat"><span style="color:var(--muted)">Probe Temp</span><span id="pTemp">-- °C</span></div>
+  <div class="sub" id="pPos" style="margin-top:6px;">Shift+Click ground: spawn streamlines</div>
+</div>
+
+<div class="bottom-dock">
+  <div class="day-strip" id="dayStrip"></div>
+  <div class="play-bar">
+    <button class="btn" id="btnTimePlay">Play 7d</button>
+    <select id="timeSpeed">
+      <option value="0.008">Slow</option>
+      <option value="0.020" selected>Normal</option>
+      <option value="0.050">Fast</option>
+    </select>
+    <input type="range" id="timeScrubber" min="0" max="27" step="0.05" value="0" />
+    <span class="sub" id="frameLabel">Frame 0 / 0</span>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const wrap = document.getElementById('canvasWrap');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x070b11);
+scene.fog = new THREE.FogExp2(0x070b11, 0.00013);
+
+const camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 5, 20000);
+camera.position.set(2200, 900, -650);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+wrap.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(2500, 40, -1900);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI * 0.49;
+controls.update();
+
+scene.add(new THREE.AmbientLight(0x8fa8c8, 0.75));
+const dirLight = new THREE.DirectionalLight(0xffffff, 1.15);
+dirLight.position.set(3500, 2200, -1000);
+scene.add(dirLight);
+const fillLight = new THREE.DirectionalLight(0x38bdf8, 0.35);
+fillLight.position.set(1000, 800, -3500);
+scene.add(fillLight);
+
+const groundGeo = new THREE.PlaneGeometry(5000, 4000);
+groundGeo.rotateX(-Math.PI / 2);
+const groundMesh = new THREE.Mesh(groundGeo, new THREE.MeshStandardMaterial({ color: 0x0e1520, roughness: 0.95 }));
+groundMesh.position.set(2500, 0, -2000);
+scene.add(groundMesh);
+
+const gridHelper = new THREE.GridHelper(5000, 20, 0x1e293b, 0x131c2a);
+gridHelper.position.set(2500, 0.5, -2000);
+scene.add(gridHelper);
+
+let bldgMesh = null;
+let cfd4d = null; // { nframes, nx, ny, nz, dx, dy, dz, frames: [{ts, amb, rad, rh, uref, vref, u, v, w, T}], tMin, tMax }
+let timePos = 0.0;
+let playTime = false;
+let timeSpeed = 0.02;
+let lastSliceUpdate = -1;
+
+let tempMesh = null;
+let tempCanvas = document.createElement('canvas');
+let tempCtx = tempCanvas.getContext('2d');
+let tempTex = null;
+
+// Streamlines
+const NUM_PARTICLES = 1800;
+const TRAIL_LEN = 20;
+let pPos = new Float32Array(NUM_PARTICLES * 3);
+let pAge = new Float32Array(NUM_PARTICLES);
+let trailPos = new Float32Array(NUM_PARTICLES * TRAIL_LEN * 2 * 3);
+let trailCol = new Float32Array(NUM_PARTICLES * TRAIL_LEN * 2 * 3);
+let lineGeo = new THREE.BufferGeometry();
+lineGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
+lineGeo.setAttribute('color', new THREE.BufferAttribute(trailCol, 3));
+const windLines = new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.90 }));
+windLines.frustumCulled = false;
+scene.add(windLines);
+
+// 3D Rain
+const NUM_RAIN = 4500;
+let rainPos = new Float32Array(NUM_RAIN * 2 * 3);
+let rainGeo = new THREE.BufferGeometry();
+rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+const rainLines = new THREE.LineSegments(rainGeo, new THREE.LineBasicMaterial({ color: 0x60a5fa, transparent: true, opacity: 0.65 }));
+rainLines.frustumCulled = false;
+rainLines.visible = false;
+scene.add(rainLines);
+
+let showWind = true, showTemp = true, showRain = false, showBldg = true;
+let windAltBand = 0;
+
+document.getElementById('bldgInput').addEventListener('change', e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = ev => buildCityMesh(JSON.parse(ev.target.result).buildings);
+  reader.readAsText(file);
+});
+
+function buildCityMesh(buildings) {
+  if (bldgMesh) { scene.remove(bldgMesh); bldgMesh.geometry.dispose(); }
+  let vertCount = 0;
+  for (const b of buildings) if (b.p.length >= 3) vertCount += b.p.length * 6 + (b.p.length - 2) * 3;
+  const positions = new Float32Array(vertCount * 3);
+  const colors = new Float32Array(vertCount * 3);
+  let ptr = 0;
+  const pushTri = (ax,ay,az, bx,by,bz, cx,cy,cz, r,g,bl) => {
+    positions[ptr]=ax; positions[ptr+1]=ay; positions[ptr+2]=az; colors[ptr]=r; colors[ptr+1]=g; colors[ptr+2]=bl; ptr+=3;
+    positions[ptr]=bx; positions[ptr+1]=by; positions[ptr+2]=bz; colors[ptr]=r; colors[ptr+1]=g; colors[ptr+2]=bl; ptr+=3;
+    positions[ptr]=cx; positions[ptr+1]=cy; positions[ptr+2]=cz; colors[ptr]=r; colors[ptr+1]=g; colors[ptr+2]=bl; ptr+=3;
+  };
+  for (const b of buildings) {
+    const pts = b.p, h = b.h, n = pts.length;
+    if (n < 3) continue;
+    const t = Math.min(1, h / 180);
+    const cr = 0.22 + t*0.22, cg = 0.27 + t*0.30, cb = 0.35 + t*0.40;
+    const rr = cr*1.18, rg = cg*1.18, rb = cb*1.18;
+    for (let i = 0; i < n; i++) {
+      const p0 = pts[i], p1 = pts[(i+1)%n];
+      pushTri(p0[0],0,-p0[1], p1[0],0,-p1[1], p1[0],h,-p1[1], cr,cg,cb);
+      pushTri(p0[0],0,-p0[1], p1[0],h,-p1[1], p0[0],h,-p0[1], cr,cg,cb);
+    }
+    const x0 = pts[0][0], z0 = -pts[0][1];
+    for (let i = 1; i < n - 1; i++) pushTri(x0,h,z0, pts[i][0],h,-pts[i][1], pts[i+1][0],h,-pts[i+1][1], rr,rg,rb);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions.subarray(0, ptr), 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors.subarray(0, ptr), 3));
+  geo.computeVertexNormals();
+  bldgMesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.15, side: THREE.DoubleSide }));
+  bldgMesh.frustumCulled = false;
+  bldgMesh.visible = showBldg;
+  scene.add(bldgMesh);
+  document.getElementById('pBldg').textContent = buildings.length.toLocaleString();
+}
+
+document.getElementById('cfdInput').addEventListener('change', e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = ev => parse4DBinary(ev.target.result);
+  reader.readAsArrayBuffer(file);
+});
+
+function parse4DBinary(buf) {
+  const hdr = new Int32Array(buf, 0, 5);
+  const magic = hdr[0];
+  if (magic !== 0x34444145) {
+    alert('Please load melb_aero_4d.bin (4D 7-Day binary)!');
+    return;
+  }
+  const nframes = hdr[1], nx = hdr[2], ny = hdr[3], nz = hdr[4];
+  const on = nx * ny * nz;
+  const frames = [];
+  const dec = new TextDecoder();
+  let off = 20;
+  let tMin = 1e9, tMax = -1e9;
+
+  for (let f = 0; f < nframes; f++) {
+    const tsBytes = new Uint8Array(buf, off, 20);
+    const ts = dec.decode(tsBytes).replace(/\0/g, '').trim();
+    off += 20;
+    const meta = new Float32Array(buf, off, 5);
+    off += 20;
+    const u = new Int16Array(buf, off, on); off += on * 2;
+    const v = new Int16Array(buf, off, on); off += on * 2;
+    const w = new Int16Array(buf, off, on); off += on * 2;
+    const T = new Int16Array(buf, off, on); off += on * 2;
+
+    for (let i = 0; i < on; i += 31) {
+      const tv = T[i] * 0.01;
+      if (tv > -15 && tv < 65) { if (tv < tMin) tMin = tv; if (tv > tMax) tMax = tv; }
+    }
+    frames.push({ ts, amb: meta[0], rad: meta[1], rh: meta[2], uref: meta[3], vref: meta[4], u, v, w, T });
+  }
+
+  cfd4d = { nframes, nx, ny, nz, dx: 5000 / nx, dy: 4000 / ny, dz: 350 / nz, frames, tMin, tMax };
+  document.getElementById('statusLine').textContent = `4D Loaded: ${nframes} frames (${nx}×${ny}×${nz})`;
+  document.getElementById('zSlider').max = nz - 1;
+  const sc = document.getElementById('timeScrubber');
+  sc.max = nframes - 1; sc.value = 0;
+  timePos = 0;
+
+  buildDayStrip();
+  initTempSlice();
+  resetParticles();
+  initRain();
+  updateTimeUI(true);
+}
+
+function buildDayStrip() {
+  const strip = document.getElementById('dayStrip');
+  strip.innerHTML = '';
+  const days = new Map();
+  cfd4d.frames.forEach((fr, idx) => {
+    const date = fr.ts.slice(0, 10);
+    if (!days.has(date)) days.set(date, { date, startIdx: idx, minA: 99, maxA: -99 });
+    const d = days.get(date);
+    d.minA = Math.min(d.minA, fr.amb);
+    d.maxA = Math.max(d.maxA, fr.amb);
+  });
+  for (const d of days.values()) {
+    const dt = new Date(d.date + 'T12:00:00');
+    const lbl = dt.toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' });
+    const el = document.createElement('div');
+    el.className = 'day-pill';
+    el.dataset.date = d.date;
+    el.innerHTML = `<b>${lbl}</b><br>${d.minA.toFixed(0)}°–${d.maxA.toFixed(0)}°C`;
+    el.addEventListener('click', () => {
+      timePos = Math.min(cfd4d.nframes - 1, d.startIdx + 2);
+      document.getElementById('timeScrubber').value = timePos;
+      updateTimeUI(true);
+    });
+    strip.appendChild(el);
+  }
+}
+
+function getFramePair() {
+  const f0 = Math.min(cfd4d.nframes - 1, Math.max(0, Math.floor(timePos)));
+  const f1 = Math.min(cfd4d.nframes - 1, f0 + 1);
+  const a = timePos - f0;
+  return [cfd4d.frames[f0], cfd4d.frames[f1], a];
+}
+
+function sample4D(x, y_up, z_neg) {
+  if (!cfd4d) return [0, 0, 0, 20];
+  const [fr0, fr1, a] = getFramePair();
+  const y_north = -z_neg;
+  const ix = Math.min(cfd4d.nx - 1, Math.max(0, Math.floor(x / cfd4d.dx)));
+  const iy = Math.min(cfd4d.ny - 1, Math.max(0, Math.floor(y_north / cfd4d.dy)));
+  const iz = Math.min(cfd4d.nz - 1, Math.max(0, Math.floor(y_up / cfd4d.dz)));
+  const idx = (ix * cfd4d.ny + iy) * cfd4d.nz + iz;
+  const b = 1 - a;
+  return [
+    (fr0.u[idx] * b + fr1.u[idx] * a) * 0.01,
+    (fr0.v[idx] * b + fr1.v[idx] * a) * 0.01,
+    (fr0.w[idx] * b + fr1.w[idx] * a) * 0.01,
+    (fr0.T[idx] * b + fr1.T[idx] * a) * 0.01
+  ];
+}
+
+function speedColor(spd) {
+  const f = Math.min(1, spd / 12.0);
+  if (f < 0.33) return [0.15, 0.72 + f, 0.98];
+  if (f < 0.66) return [0.15 + (f - 0.33) * 2.5, 0.95, 0.45];
+  return [0.98, Math.max(0.2, 0.9 - (f - 0.66) * 2.1), 0.25];
+}
+
+function spawnParticle(idx, cx = null, cz = null) {
+  let yMin = 8, yMax = 260;
+  if (windAltBand === 1) { yMin = 5; yMax = 45; }
+  else if (windAltBand === 2) { yMin = 45; yMax = 130; }
+  else if (windAltBand === 3) { yMin = 130; yMax = 290; }
+  const x = cx !== null ? cx + (Math.random() - 0.5) * 350 : Math.random() * 5000;
+  const z = cz !== null ? cz + (Math.random() - 0.5) * 350 : -Math.random() * 4000;
+  const y = yMin + Math.random() * (yMax - yMin);
+  pPos[idx*3]=x; pPos[idx*3+1]=y; pPos[idx*3+2]=z; pAge[idx]=Math.random()*90;
+  const base = idx * TRAIL_LEN * 6;
+  for (let s = 0; s < TRAIL_LEN; s++) {
+    const o = base + s * 6;
+    trailPos[o]=x; trailPos[o+1]=y; trailPos[o+2]=z; trailPos[o+3]=x; trailPos[o+4]=y; trailPos[o+5]=z;
+  }
+}
+
+function resetParticles(cx = null, cz = null) {
+  for (let i = 0; i < NUM_PARTICLES; i++) spawnParticle(i, cx, cz);
+  lineGeo.attributes.position.needsUpdate = true;
+}
+
+function initRain() {
+  for (let i = 0; i < NUM_RAIN; i++) {
+    const x = Math.random()*5000, y = Math.random()*340, z = -Math.random()*4000;
+    const o = i * 6;
+    rainPos[o]=x; rainPos[o+1]=y; rainPos[o+2]=z; rainPos[o+3]=x; rainPos[o+4]=y-12; rainPos[o+5]=z;
+  }
+  rainGeo.attributes.position.needsUpdate = true;
+}
+
+function initTempSlice() {
+  if (tempMesh) { scene.remove(tempMesh); tempMesh.geometry.dispose(); }
+  tempCanvas.width = cfd4d.nx; tempCanvas.height = cfd4d.ny;
+  tempTex = new THREE.CanvasTexture(tempCanvas);
+  tempTex.minFilter = THREE.LinearFilter;
+  const geo = new THREE.PlaneGeometry(5000, 4000);
+  geo.rotateX(-Math.PI / 2);
+  tempMesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tempTex, transparent: true, opacity: 0.58, side: THREE.DoubleSide, depthWrite: false }));
+  tempMesh.frustumCulled = false;
+  tempMesh.visible = showTemp;
+  scene.add(tempMesh);
+}
+
+function updateTempSlice() {
+  if (!cfd4d || !tempMesh) return;
+  const iz = parseInt(document.getElementById('zSlider').value, 10);
+  const altM = Math.round((iz + 0.5) * cfd4d.dz);
+  document.getElementById('zVal').textContent = `${altM} m`;
+  tempMesh.position.set(2500, altM, -2000);
+
+  const [fr0, fr1, a] = getFramePair();
+  const b = 1 - a;
+  const img = tempCtx.createImageData(cfd4d.nx, cfd4d.ny);
+  const d = img.data;
+  const span = Math.max(1.0, cfd4d.tMax - cfd4d.tMin);
+
+  for (let ix = 0; ix < cfd4d.nx; ix++) {
+    for (let iy = 0; iy < cfd4d.ny; iy++) {
+      const idx = (ix * cfd4d.ny + iy) * cfd4d.nz + iz;
+      const tv = (fr0.T[idx] * b + fr1.T[idx] * a) * 0.01;
+      const f = Math.max(0, Math.min(1, (tv - cfd4d.tMin) / span));
+      const py = cfd4d.ny - 1 - iy;
+      const p = (py * cfd4d.nx + ix) * 4;
+      d[p]   = Math.round(30 + f * 215);
+      d[p+1] = Math.round(180 - Math.abs(f - 0.5) * 240);
+      d[p+2] = Math.round(230 - f * 190);
+      d[p+3] = 220;
+    }
+  }
+  tempCtx.putImageData(img, 0, 0);
+  tempTex.needsUpdate = true;
+}
+
+function updateTimeUI(forceSlice = false) {
+  if (!cfd4d) return;
+  const [fr0, fr1, a] = getFramePair();
+  const b = 1 - a;
+  const amb = fr0.amb * b + fr1.amb * a;
+  const rad = fr0.rad * b + fr1.rad * a;
+  const rh  = fr0.rh  * b + fr1.rh  * a;
+  const uref = fr0.uref * b + fr1.uref * a;
+  const vref = fr0.vref * b + fr1.vref * a;
+
+  document.getElementById('pTime').textContent = fr0.ts.replace('T', ' ') + ' AEDT';
+  document.getElementById('pAmb').textContent = `${amb.toFixed(1)}°C | RH ${rh.toFixed(0)}%`;
+  document.getElementById('pInflow').textContent = `${Math.hypot(uref, vref).toFixed(1)} m/s | ${rad.toFixed(0)}W`;
+  document.getElementById('frameLabel').textContent = `Frame ${(timePos+1).toFixed(1)}/${cfd4d.nframes}`;
+
+  // Only render 3D rain when conditions are actually humid/wet (RH >= 78%)
+  const rainIntensity = Math.max(0, Math.min(1, (rh - 78) / 18));
+  rainLines.visible = showRain && rainIntensity > 0.02;
+  rainLines.material.opacity = 0.25 + rainIntensity * 0.55;
+
+  const curDate = fr0.ts.slice(0, 10);
+  document.querySelectorAll('.day-pill').forEach(el => el.classList.toggle('active', el.dataset.date === curDate));
+
+  if (forceSlice || Math.abs(timePos - lastSliceUpdate) >= 0.12) {
+    updateTempSlice();
+    lastSliceUpdate = timePos;
+  }
+}
+
+document.getElementById('btnTimePlay').addEventListener('click', e => {
+  if (!cfd4d) return;
+  playTime = !playTime;
+  e.target.textContent = playTime ? 'Pause 7d' : 'Play 7d';
+  e.target.classList.toggle('active', playTime);
+});
+document.getElementById('timeSpeed').addEventListener('change', e => { timeSpeed = parseFloat(e.target.value); });
+document.getElementById('timeScrubber').addEventListener('input', e => {
+  timePos = parseFloat(e.target.value);
+  updateTimeUI(true);
+});
+document.getElementById('btnWind').addEventListener('click', e => { showWind = !showWind; e.target.classList.toggle('active', showWind); windLines.visible = showWind; });
+document.getElementById('btnTemp').addEventListener('click', e => { showTemp = !showTemp; e.target.classList.toggle('active', showTemp); if (tempMesh) tempMesh.visible = showTemp; });
+document.getElementById('btnRain').addEventListener('click', e => { showRain = !showRain; e.target.classList.toggle('active', showRain); updateTimeUI(false); });
+document.getElementById('btnBldg').addEventListener('click', e => { showBldg = !showBldg; e.target.classList.toggle('active', showBldg); if (bldgMesh) bldgMesh.visible = showBldg; });
+document.getElementById('zSlider').addEventListener('input', () => updateTempSlice());
+document.getElementById('wAltSlider').addEventListener('input', e => {
+  windAltBand = parseInt(e.target.value, 10);
+  const lbls = ['All (5–280m)', 'Street (5–45m)', 'Mid-Rise (45–130m)', 'Skyline (130–290m)'];
+  document.getElementById('wAltVal').textContent = lbls[windAltBand];
+  if (cfd4d) resetParticles();
+});
+document.getElementById('btnResetLines').addEventListener('click', () => { if (cfd4d) resetParticles(); });
+document.getElementById('btnCamCBD').addEventListener('click', () => {
+  camera.position.set(2200, 650, -1100); controls.target.set(2500, 60, -1850); controls.update();
+});
+
+const raycaster = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+renderer.domElement.addEventListener('pointerdown', e => {
+  if (!cfd4d) return;
+  mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+  mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+  raycaster.setFromCamera(mouse, camera);
+  const hits = raycaster.intersectObject(groundMesh);
+  if (hits.length) {
+    const pt = hits[0].point;
+    const [u, v, w, T] = sample4D(pt.x, 25, pt.z);
+    document.getElementById('pWind').textContent = `${Math.hypot(u, v).toFixed(1)} m/s`;
+    document.getElementById('pTemp').textContent = `${T.toFixed(1)} °C`;
+    document.getElementById('pPos').textContent = `X=${pt.x.toFixed(0)}m, Y=${(-pt.z).toFixed(0)}m`;
+    if (e.shiftKey) resetParticles(pt.x, pt.z);
+  }
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+
+  if (cfd4d && playTime) {
+    timePos += timeSpeed;
+    if (timePos >= cfd4d.nframes - 1) timePos = 0;
+    document.getElementById('timeScrubber').value = timePos;
+    updateTimeUI(false);
+  }
+
+  if (cfd4d && showWind) {
+    const dtAnim = 1.6;
+    for (let i = 0; i < NUM_PARTICLES; i++) {
+      let x = pPos[i*3], y = pPos[i*3+1], z = pPos[i*3+2];
+      const [u, v, w] = sample4D(x, y, z);
+      const spd = Math.hypot(u, v, w);
+      const nx = x + u * dtAnim;
+      const ny = Math.max(3, Math.min(340, y + w * dtAnim));
+      const nz = z - v * dtAnim;
+      pAge[i] += 1;
+      if (nx < 0 || nx > 5000 || nz > 0 || nz < -4000 || pAge[i] > 140 || spd < 0.05) {
+        spawnParticle(i); continue;
+      }
+      const base = i * TRAIL_LEN * 6;
+      for (let s = TRAIL_LEN - 1; s > 0; s--) {
+        const dst = base + s*6, src = base + (s-1)*6;
+        for (let k = 0; k < 6; k++) { trailPos[dst+k]=trailPos[src+k]; trailCol[dst+k]=trailCol[src+k]*0.93; }
+      }
+      trailPos[base]=x; trailPos[base+1]=y; trailPos[base+2]=z;
+      trailPos[base+3]=nx; trailPos[base+4]=ny; trailPos[base+5]=nz;
+      const [cr, cg, cb] = speedColor(spd);
+      trailCol[base]=cr; trailCol[base+1]=cg; trailCol[base+2]=cb;
+      trailCol[base+3]=cr; trailCol[base+4]=cg; trailCol[base+5]=cb;
+      pPos[i*3]=nx; pPos[i*3+1]=ny; pPos[i*3+2]=nz;
+    }
+    lineGeo.attributes.position.needsUpdate = true;
+    lineGeo.attributes.color.needsUpdate = true;
+  }
+
+  if (cfd4d && rainLines.visible) {
+    for (let i = 0; i < NUM_RAIN; i++) {
+      const o = i * 6;
+      let x = rainPos[o], y = rainPos[o+1], z = rainPos[o+2];
+      const [u, v, w] = sample4D(x, y, z);
+      x += u * 0.6; y += (w - 8.0) * 0.6; z -= v * 0.6;
+      if (y < 2 || x < 0 || x > 5000 || z > 0 || z < -4000) {
+        x = Math.random()*5000; y = 260 + Math.random()*80; z = -Math.random()*4000;
+      }
+      rainPos[o]=x; rainPos[o+1]=y; rainPos[o+2]=z;
+      rainPos[o+3]=x+u*0.8; rainPos[o+4]=y-10; rainPos[o+5]=z-v*0.8;
+    }
+    rainGeo.attributes.position.needsUpdate = true;
+  }
+
+  renderer.render(scene, camera);
+}
+animate();
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>
